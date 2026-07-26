@@ -37,6 +37,8 @@ from maggical.domain.schemas import (
     MemoryCreate,
     Observation,
     ObservationCreate,
+    OperatorContext,
+    OperatorDashboard,
     Organization,
     Overview,
     Plan,
@@ -441,9 +443,16 @@ class RuntimeStore:
         self,
         agent_id: str | None = None,
         environment_id: str | None = None,
+        organization_id: str | None = None,
         status: str | None = None,
     ) -> list[AgentDeployment]:
         deployments = list(self.agent_deployments.values())
+        if organization_id:
+            deployments = [
+                deployment
+                for deployment in deployments
+                if deployment.organization_id == organization_id
+            ]
         if agent_id:
             deployments = [deployment for deployment in deployments if deployment.agent_id == agent_id]
         if environment_id:
@@ -485,6 +494,50 @@ class RuntimeStore:
             payload=updated.model_dump(mode="json"),
         )
         return updated
+
+    def operator_dashboard(self, context: OperatorContext) -> OperatorDashboard:
+        agents = [
+            agent for agent in self.agents.values() if agent.organization_id == context.organization_id
+        ]
+        agent_ids = {agent.id for agent in agents}
+        environment_ids = {agent.environment_id for agent in agents}
+        operations = [
+            operation
+            for operation in self.operations.values()
+            if operation.agent_id in agent_ids
+            and operation.status in {"queued", "running", "retrying", "verification_pending"}
+        ]
+        approvals = [
+            approval
+            for approval in self.approvals.values()
+            if approval.agent_id in agent_ids and approval.status == ApprovalStatus.PENDING
+        ]
+        verifications = [
+            verification
+            for verification in self.verifications.values()
+            if verification.status == "pending"
+            and self.actions.get(verification.action_id) is not None
+            and self.actions[verification.action_id].agent_id in agent_ids
+        ]
+        audit_events = [
+            event
+            for event in self.audit_events.values()
+            if event.organization_id == context.organization_id
+            and (event.environment_id is None or event.environment_id in environment_ids)
+        ]
+        return OperatorDashboard(
+            context=context,
+            overview=self.overview(),
+            provider_connections=self.list_provider_connections(context.organization_id),
+            deployments=self.list_agent_deployments(organization_id=context.organization_id),
+            agents=sorted(agents, key=lambda item: item.updated_at, reverse=True),
+            pending_approvals=sorted(approvals, key=lambda item: item.created_at, reverse=True),
+            pending_verifications=sorted(verifications, key=lambda item: item.updated_at, reverse=True),
+            active_operations=sorted(operations, key=lambda item: item.updated_at, reverse=True),
+            recent_audit_events=sorted(
+                audit_events, key=lambda item: item.created_at, reverse=True
+            )[:20],
+        )
 
     def overview(self) -> Overview:
         action_counts = Counter(action.status for action in self.actions.values())

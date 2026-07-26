@@ -46,6 +46,19 @@ class User(APIModel):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+class OperatorContext(APIModel):
+    operator_id: str
+    organization_id: str
+    roles: list[str] = Field(default_factory=list)
+
+
+class SecretReferenceHealth(APIModel):
+    credential_ref: str
+    resolvable: bool
+    backend: str
+    reason: str | None = None
+
+
 class ProviderConnectionCreate(APIModel):
     name: str
     kind: ProviderKind = ProviderKind.LLM
@@ -452,3 +465,15 @@ class Overview(APIModel):
     actions_by_status: dict[str, int]
     operations_by_status: dict[str, int] = Field(default_factory=dict)
     degraded_systems: list[str] = Field(default_factory=list)
+
+
+class OperatorDashboard(APIModel):
+    context: OperatorContext
+    overview: Overview
+    provider_connections: list[ProviderConnection]
+    deployments: list[AgentDeployment]
+    agents: list[Agent]
+    pending_approvals: list[Approval]
+    pending_verifications: list[Verification]
+    active_operations: list[Operation]
+    recent_audit_events: list[AuditEvent]

@@ -103,9 +103,20 @@ If a capability has no registered adapter, its operation fails with `adapter_not
 
 Operators connect model/provider accounts through credential references, then deploy agents against a selected connection and model. The runtime stores only a `credential_ref`, not raw provider secrets.
 
+Infra Engine should pass operator context on V1 requests:
+
+```text
+X-Operator-Id: usr_ops
+X-Organization-Id: org_demo
+```
+
+Local development defaults to the seeded demo operator if those headers are omitted.
+
 Useful endpoints:
 
 ```text
+GET /v1/operator/context
+GET /v1/operator/dashboard
 GET /v1/provider-connections
 POST /v1/provider-connections
 GET /v1/provider-connections/{connection_id}
@@ -118,6 +129,8 @@ POST /v1/agent-deployments/{deployment_id}/pause
 POST /v1/agent-deployments/{deployment_id}/resume
 POST /v1/agent-deployments/{deployment_id}/terminate
 ```
+
+Provider health validates the credential reference through a resolver abstraction without returning raw secret values. `secret://` references represent an external secret manager; `env://NAME` references are checked against local environment variables.
 
 ## Verification Strategies
 

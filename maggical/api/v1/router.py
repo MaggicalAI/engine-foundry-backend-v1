@@ -3,7 +3,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from maggical.api.v1.errors import translate_error
@@ -34,6 +34,8 @@ from maggical.domain.schemas import (
     Observation,
     ObservationCreate,
     Operation,
+    OperatorContext,
+    OperatorDashboard,
     Overview,
     Plan,
     PlanCreate,
@@ -51,11 +53,20 @@ from maggical.domain.schemas import (
     WorldAssertion,
 )
 from maggical.platform.dependencies import get_store
+from maggical.platform.dependencies import get_operator_context
+from maggical.platform.secrets import SecretResolver, get_secret_resolver
 from maggical.platform.store import NotFoundError, RuntimeStore
 
 
 router = APIRouter()
 Store = Annotated[RuntimeStore, Depends(get_store)]
+Operator = Annotated[OperatorContext, Depends(get_operator_context)]
+Secrets = Annotated[SecretResolver, Depends(get_secret_resolver)]
+
+
+def require_organization(item_organization_id: str, context: OperatorContext) -> None:
+    if item_organization_id != context.organization_id:
+        raise HTTPException(status_code=403, detail="resource is outside operator organization")
 
 
 @router.get("/health")
@@ -83,15 +94,29 @@ def list_users(store: Store):
     return list(store.users.values())
 
 
+@router.get("/operator/context", response_model=OperatorContext)
+def operator_context(context: Operator) -> OperatorContext:
+    return context
+
+
+@router.get("/operator/dashboard", response_model=OperatorDashboard)
+def operator_dashboard(store: Store, context: Operator) -> OperatorDashboard:
+    return store.operator_dashboard(context)
+
+
 @router.post("/provider-connections", response_model=ProviderConnection)
 def create_provider_connection(
     data: ProviderConnectionCreate,
     store: Store,
-    organization_id: str = Query(default="org_demo"),
+    context: Operator,
     created_by: str | None = None,
 ) -> ProviderConnection:
     try:
-        return store.create_provider_connection(organization_id, data, created_by)
+        return store.create_provider_connection(
+            context.organization_id,
+            data,
+            created_by or context.operator_id,
+        )
     except Exception as exc:
         raise translate_error(exc) from exc
 
@@ -99,35 +124,52 @@ def create_provider_connection(
 @router.get("/provider-connections", response_model=list[ProviderConnection])
 def list_provider_connections(
     store: Store,
-    organization_id: str | None = None,
+    context: Operator,
     kind: str | None = None,
     status: str | None = None,
 ) -> list[ProviderConnection]:
-    return store.list_provider_connections(organization_id, kind, status)
+    return store.list_provider_connections(context.organization_id, kind, status)
 
 
 @router.get("/provider-connections/{connection_id}", response_model=ProviderConnection)
-def get_provider_connection(connection_id: str, store: Store) -> ProviderConnection:
+def get_provider_connection(
+    connection_id: str, store: Store, context: Operator
+) -> ProviderConnection:
     try:
-        return store.get(store.provider_connections, connection_id, "provider connection")
+        connection = store.get(store.provider_connections, connection_id, "provider connection")
+        require_organization(connection.organization_id, context)
+        return connection
     except Exception as exc:
         raise translate_error(exc) from exc
 
 
 @router.patch("/provider-connections/{connection_id}", response_model=ProviderConnection)
 def patch_provider_connection(
-    connection_id: str, data: ProviderConnectionPatch, store: Store
+    connection_id: str, data: ProviderConnectionPatch, store: Store, context: Operator
 ) -> ProviderConnection:
     try:
+        connection = store.get(store.provider_connections, connection_id, "provider connection")
+        require_organization(connection.organization_id, context)
         return store.patch_provider_connection(connection_id, data)
     except Exception as exc:
         raise translate_error(exc) from exc
 
 
 @router.get("/provider-connections/{connection_id}/health")
-def provider_connection_health(connection_id: str, store: Store) -> dict:
+def provider_connection_health(
+    connection_id: str, store: Store, context: Operator, secrets: Secrets
+) -> dict:
     try:
-        return store.provider_connection_health(connection_id)
+        connection = store.get(store.provider_connections, connection_id, "provider connection")
+        require_organization(connection.organization_id, context)
+        health = store.provider_connection_health(connection_id)
+        secret_health = secrets.health(connection.credential_ref)
+        return health | {
+            "credential_ref": secret_health.credential_ref,
+            "credential_resolvable": secret_health.resolvable,
+            "credential_backend": secret_health.backend,
+            "credential_reason": secret_health.reason,
+        }
     except Exception as exc:
         raise translate_error(exc) from exc
 
@@ -297,9 +339,13 @@ def deploy_agent(agent_id: str, store: Store) -> Agent:
 
 @router.post("/agents/{agent_id}/deployments", response_model=AgentDeployment)
 def create_agent_deployment(
-    agent_id: str, data: AgentDeploymentCreate, store: Store
+    agent_id: str, data: AgentDeploymentCreate, store: Store, context: Operator
 ) -> AgentDeployment:
     try:
+        agent = store.get(store.agents, agent_id, "agent")
+        require_organization(agent.organization_id, context)
+        if data.deployed_by != context.operator_id:
+            raise HTTPException(status_code=403, detail="deployment actor must match operator")
         return store.create_agent_deployment(agent_id, data)
     except Exception as exc:
         raise translate_error(exc) from exc
@@ -308,24 +354,38 @@ def create_agent_deployment(
 @router.get("/agent-deployments", response_model=list[AgentDeployment])
 def list_agent_deployments(
     store: Store,
+    context: Operator,
     agent_id: str | None = None,
     environment_id: str | None = None,
     status: str | None = None,
 ) -> list[AgentDeployment]:
-    return store.list_agent_deployments(agent_id, environment_id, status)
+    return store.list_agent_deployments(
+        agent_id=agent_id,
+        environment_id=environment_id,
+        organization_id=context.organization_id,
+        status=status,
+    )
 
 
 @router.get("/agent-deployments/{deployment_id}", response_model=AgentDeployment)
-def get_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+def get_agent_deployment(
+    deployment_id: str, store: Store, context: Operator
+) -> AgentDeployment:
     try:
-        return store.get(store.agent_deployments, deployment_id, "agent deployment")
+        deployment = store.get(store.agent_deployments, deployment_id, "agent deployment")
+        require_organization(deployment.organization_id, context)
+        return deployment
     except Exception as exc:
         raise translate_error(exc) from exc
 
 
 @router.post("/agent-deployments/{deployment_id}/pause", response_model=AgentDeployment)
-def pause_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+def pause_agent_deployment(
+    deployment_id: str, store: Store, context: Operator
+) -> AgentDeployment:
     try:
+        deployment = store.get(store.agent_deployments, deployment_id, "agent deployment")
+        require_organization(deployment.organization_id, context)
         return store.update_agent_deployment_status(
             deployment_id, DeploymentStatus.PAUSED, "agent_deployment.paused"
         )
@@ -334,8 +394,12 @@ def pause_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
 
 
 @router.post("/agent-deployments/{deployment_id}/resume", response_model=AgentDeployment)
-def resume_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+def resume_agent_deployment(
+    deployment_id: str, store: Store, context: Operator
+) -> AgentDeployment:
     try:
+        deployment = store.get(store.agent_deployments, deployment_id, "agent deployment")
+        require_organization(deployment.organization_id, context)
         return store.update_agent_deployment_status(
             deployment_id, DeploymentStatus.ACTIVE, "agent_deployment.resumed"
         )
@@ -344,8 +408,12 @@ def resume_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment
 
 
 @router.post("/agent-deployments/{deployment_id}/terminate", response_model=AgentDeployment)
-def terminate_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+def terminate_agent_deployment(
+    deployment_id: str, store: Store, context: Operator
+) -> AgentDeployment:
     try:
+        deployment = store.get(store.agent_deployments, deployment_id, "agent deployment")
+        require_organization(deployment.organization_id, context)
         return store.update_agent_deployment_status(
             deployment_id, DeploymentStatus.TERMINATED, "agent_deployment.terminated"
         )

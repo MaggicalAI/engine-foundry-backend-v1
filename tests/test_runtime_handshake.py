@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from maggical.app import create_app
+from maggical.domain.schemas import Organization
 from maggical.platform.dependencies import get_store
 from maggical.platform.worker import OperationWorker
 
@@ -246,6 +247,63 @@ def test_operator_can_connect_provider_and_deploy_agent() -> None:
         "agent_deployment.resumed",
         "agent_deployment.terminated",
     }.issubset(audit_types)
+
+
+def test_operator_context_dashboard_and_provider_health_are_scoped() -> None:
+    client = TestClient(create_app())
+
+    context = client.get("/v1/operator/context")
+    assert context.status_code == 200
+    assert context.json() == {
+        "operator_id": "usr_ops",
+        "organization_id": "org_demo",
+        "roles": ["owner", "approver"],
+    }
+
+    dashboard = client.get("/v1/operator/dashboard")
+    assert dashboard.status_code == 200
+    dashboard_payload = dashboard.json()
+    assert dashboard_payload["context"]["organization_id"] == "org_demo"
+    assert any(
+        provider["id"] == "prv_demo_llm"
+        for provider in dashboard_payload["provider_connections"]
+    )
+    assert dashboard_payload["agents"]
+
+    health = client.get("/v1/provider-connections/prv_demo_llm/health")
+    assert health.status_code == 200
+    assert health.json()["credential_resolvable"] is True
+    assert health.json()["credential_backend"] == "external_secret_manager"
+
+    env_connection = client.post(
+        "/v1/provider-connections",
+        json={
+            "name": "Missing env provider",
+            "kind": "llm",
+            "provider": "openai",
+            "credential_ref": "env://MAGGICAL_MISSING_TEST_SECRET",
+            "default_model": "gpt-5",
+            "allowed_models": ["gpt-5"],
+        },
+    )
+    assert env_connection.status_code == 200
+    env_health = client.get(f"/v1/provider-connections/{env_connection.json()['id']}/health")
+    assert env_health.status_code == 200
+    assert env_health.json()["credential_resolvable"] is False
+    assert "MAGGICAL_MISSING_TEST_SECRET" in env_health.json()["credential_reason"]
+
+
+def test_operator_context_rejects_wrong_organization() -> None:
+    store = get_store()
+    store.organizations["org_other"] = Organization(id="org_other", name="Other Org")
+    client = TestClient(create_app())
+
+    response = client.get(
+        "/v1/operator/dashboard",
+        headers={"X-Operator-Id": "usr_ops", "X-Organization-Id": "org_other"},
+    )
+
+    assert response.status_code == 403
 
 
 def test_deployment_rejects_disallowed_model() -> None:
