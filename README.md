@@ -12,6 +12,7 @@ The first slice provides runtime-native API primitives instead of a vertical-spe
 
 - Organizations, environments, entities, observations, world state
 - Agents, goals, plans, capabilities, policies
+- Provider connections and agent deployments
 - Actions, operations, approvals, verification, memory and audit events
 - Seeded Jerusalem infrastructure reference workflow data
 
@@ -97,6 +98,26 @@ GET /v1/capabilities/adapters
 ```
 
 If a capability has no registered adapter, its operation fails with `adapter_not_found` and the action is marked `failed`.
+
+## Operator Provider Connections
+
+Operators connect model/provider accounts through credential references, then deploy agents against a selected connection and model. The runtime stores only a `credential_ref`, not raw provider secrets.
+
+Useful endpoints:
+
+```text
+GET /v1/provider-connections
+POST /v1/provider-connections
+GET /v1/provider-connections/{connection_id}
+PATCH /v1/provider-connections/{connection_id}
+GET /v1/provider-connections/{connection_id}/health
+POST /v1/agents/{agent_id}/deployments
+GET /v1/agent-deployments
+GET /v1/agent-deployments/{deployment_id}
+POST /v1/agent-deployments/{deployment_id}/pause
+POST /v1/agent-deployments/{deployment_id}/resume
+POST /v1/agent-deployments/{deployment_id}/terminate
+```
 
 ## Verification Strategies
 

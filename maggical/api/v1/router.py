@@ -7,12 +7,14 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from maggical.api.v1.errors import translate_error
-from maggical.domain.enums import AgentStatus, PlanStatus
+from maggical.domain.enums import AgentStatus, DeploymentStatus, PlanStatus
 from maggical.domain.schemas import (
     Action,
     ActionProposal,
     Agent,
     AgentCreate,
+    AgentDeployment,
+    AgentDeploymentCreate,
     AgentPatch,
     AgentState,
     Approval,
@@ -39,6 +41,9 @@ from maggical.domain.schemas import (
     PolicyEvaluationRequest,
     PolicySet,
     PolicySetCreate,
+    ProviderConnection,
+    ProviderConnectionCreate,
+    ProviderConnectionPatch,
     Source,
     SourceCreate,
     Verification,
@@ -76,6 +81,55 @@ def list_organizations(store: Store):
 @router.get("/users")
 def list_users(store: Store):
     return list(store.users.values())
+
+
+@router.post("/provider-connections", response_model=ProviderConnection)
+def create_provider_connection(
+    data: ProviderConnectionCreate,
+    store: Store,
+    organization_id: str = Query(default="org_demo"),
+    created_by: str | None = None,
+) -> ProviderConnection:
+    try:
+        return store.create_provider_connection(organization_id, data, created_by)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.get("/provider-connections", response_model=list[ProviderConnection])
+def list_provider_connections(
+    store: Store,
+    organization_id: str | None = None,
+    kind: str | None = None,
+    status: str | None = None,
+) -> list[ProviderConnection]:
+    return store.list_provider_connections(organization_id, kind, status)
+
+
+@router.get("/provider-connections/{connection_id}", response_model=ProviderConnection)
+def get_provider_connection(connection_id: str, store: Store) -> ProviderConnection:
+    try:
+        return store.get(store.provider_connections, connection_id, "provider connection")
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.patch("/provider-connections/{connection_id}", response_model=ProviderConnection)
+def patch_provider_connection(
+    connection_id: str, data: ProviderConnectionPatch, store: Store
+) -> ProviderConnection:
+    try:
+        return store.patch_provider_connection(connection_id, data)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.get("/provider-connections/{connection_id}/health")
+def provider_connection_health(connection_id: str, store: Store) -> dict:
+    try:
+        return store.provider_connection_health(connection_id)
+    except Exception as exc:
+        raise translate_error(exc) from exc
 
 
 @router.post("/environments", response_model=Environment)
@@ -237,6 +291,64 @@ def patch_agent(agent_id: str, data: AgentPatch, store: Store) -> Agent:
 def deploy_agent(agent_id: str, store: Store) -> Agent:
     try:
         return store.set_agent_status(agent_id, AgentStatus.RUNNING, "agent.deployed")
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/agents/{agent_id}/deployments", response_model=AgentDeployment)
+def create_agent_deployment(
+    agent_id: str, data: AgentDeploymentCreate, store: Store
+) -> AgentDeployment:
+    try:
+        return store.create_agent_deployment(agent_id, data)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.get("/agent-deployments", response_model=list[AgentDeployment])
+def list_agent_deployments(
+    store: Store,
+    agent_id: str | None = None,
+    environment_id: str | None = None,
+    status: str | None = None,
+) -> list[AgentDeployment]:
+    return store.list_agent_deployments(agent_id, environment_id, status)
+
+
+@router.get("/agent-deployments/{deployment_id}", response_model=AgentDeployment)
+def get_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+    try:
+        return store.get(store.agent_deployments, deployment_id, "agent deployment")
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/agent-deployments/{deployment_id}/pause", response_model=AgentDeployment)
+def pause_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+    try:
+        return store.update_agent_deployment_status(
+            deployment_id, DeploymentStatus.PAUSED, "agent_deployment.paused"
+        )
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/agent-deployments/{deployment_id}/resume", response_model=AgentDeployment)
+def resume_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+    try:
+        return store.update_agent_deployment_status(
+            deployment_id, DeploymentStatus.ACTIVE, "agent_deployment.resumed"
+        )
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/agent-deployments/{deployment_id}/terminate", response_model=AgentDeployment)
+def terminate_agent_deployment(deployment_id: str, store: Store) -> AgentDeployment:
+    try:
+        return store.update_agent_deployment_status(
+            deployment_id, DeploymentStatus.TERMINATED, "agent_deployment.terminated"
+        )
     except Exception as exc:
         raise translate_error(exc) from exc
 

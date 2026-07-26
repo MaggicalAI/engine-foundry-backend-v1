@@ -4,6 +4,7 @@ const state = {
   agents: [],
   activeAgentId: null,
   agentState: null,
+  providerConnections: [],
   busy: false,
 };
 
@@ -60,11 +61,25 @@ async function loadConsole() {
   }
   state.busy = true;
   try {
-    const [health, overview, agents, approvals, operations, verifications, audit, strategies, worker] =
+    const [
+      health,
+      overview,
+      agents,
+      providers,
+      deployments,
+      approvals,
+      operations,
+      verifications,
+      audit,
+      strategies,
+      worker,
+    ] =
       await Promise.all([
         api("/health"),
         api("/overview"),
         api("/agents"),
+        api("/provider-connections?kind=llm"),
+        api("/agent-deployments"),
         api("/approvals"),
         api("/operations"),
         api("/verifications"),
@@ -74,11 +89,14 @@ async function loadConsole() {
       ]);
 
     state.agents = agents;
+    state.providerConnections = providers;
     state.activeAgentId = state.activeAgentId ?? agents[0]?.id ?? null;
     state.agentState = state.activeAgentId ? await api(`/agents/${state.activeAgentId}/state`) : null;
 
     renderMetrics(health, overview, operations);
     renderAgents();
+    renderProviders();
+    renderDeployments(deployments);
     renderApprovals(approvals);
     renderOperations(operations, worker);
     renderStrategies(strategies);
@@ -123,6 +141,80 @@ function renderAgents() {
       state.activeAgentId = button.dataset.agentId;
       await loadConsole();
     });
+  });
+}
+
+function renderProviders() {
+  $("providersList").innerHTML =
+    state.providerConnections
+      .map(
+        (provider) => `
+          <article class="agent-card">
+            <div class="stack">
+              <div class="row">
+                <strong>${provider.name}</strong>
+                ${statusBadge(provider.status)}
+              </div>
+              <span class="meta">${provider.provider} · ${provider.default_model ?? "no default model"}</span>
+              <button type="button" data-deploy-provider="${provider.id}">Deploy agent</button>
+            </div>
+          </article>
+        `,
+      )
+      .join("") || empty("No LLM providers");
+
+  document.querySelectorAll("[data-deploy-provider]").forEach((button) => {
+    button.addEventListener("click", () => deployActiveAgent(button.dataset.deployProvider));
+  });
+}
+
+function renderDeployments(deployments) {
+  setText("deploymentCount", deployments.length);
+  $("deploymentsList").innerHTML =
+    deployments
+      .map(
+        (deployment) => `
+          <article class="item">
+            <div class="row">
+              <div class="stack">
+                <span class="item-title">${deployment.model}</span>
+                <span class="meta">${deployment.id} · ${deployment.provider_connection_id}</span>
+              </div>
+              ${statusBadge(deployment.status)}
+            </div>
+            <div class="meta">Agent ${deployment.agent_id} · ${formatTime(deployment.updated_at)}</div>
+            <div class="item-actions">
+              ${
+                deployment.status === "active"
+                  ? `<button type="button" data-pause-deployment="${deployment.id}">Pause</button>`
+                  : ""
+              }
+              ${
+                deployment.status === "paused"
+                  ? `<button type="button" data-resume-deployment="${deployment.id}">Resume</button>`
+                  : ""
+              }
+              ${
+                deployment.status !== "terminated"
+                  ? `<button type="button" data-terminate-deployment="${deployment.id}">Terminate</button>`
+                  : ""
+              }
+            </div>
+          </article>
+        `,
+      )
+      .join("") || empty("No deployments");
+
+  document.querySelectorAll("[data-pause-deployment]").forEach((button) => {
+    button.addEventListener("click", () => updateDeployment(button.dataset.pauseDeployment, "pause"));
+  });
+  document.querySelectorAll("[data-resume-deployment]").forEach((button) => {
+    button.addEventListener("click", () => updateDeployment(button.dataset.resumeDeployment, "resume"));
+  });
+  document.querySelectorAll("[data-terminate-deployment]").forEach((button) => {
+    button.addEventListener("click", () =>
+      updateDeployment(button.dataset.terminateDeployment, "terminate"),
+    );
   });
 }
 
@@ -311,6 +403,29 @@ async function decideApproval(approvalId, decision) {
     }),
   });
   toast(`Approval ${decision}d`);
+  await loadConsole();
+}
+
+async function deployActiveAgent(providerConnectionId) {
+  if (!state.activeAgentId) {
+    toast("No active agent selected");
+    return;
+  }
+  await api(`/agents/${state.activeAgentId}/deployments`, {
+    method: "POST",
+    body: JSON.stringify({
+      provider_connection_id: providerConnectionId,
+      deployed_by: "usr_ops",
+      runtime_config: { source: "operator_console" },
+    }),
+  });
+  toast("Agent deployed");
+  await loadConsole();
+}
+
+async function updateDeployment(deploymentId, action) {
+  await api(`/agent-deployments/${deploymentId}/${action}`, { method: "POST" });
+  toast(`Deployment ${action}d`);
   await loadConsole();
 }
 

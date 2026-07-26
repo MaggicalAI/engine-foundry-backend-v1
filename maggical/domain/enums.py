@@ -7,6 +7,25 @@ class RuntimeStatus(StrEnum):
     DEGRADED = "degraded"
 
 
+class ProviderKind(StrEnum):
+    LLM = "llm"
+    CAPABILITY = "capability"
+    OBSERVATION = "observation"
+
+
+class ConnectionStatus(StrEnum):
+    CONNECTED = "connected"
+    DISCONNECTED = "disconnected"
+    DEGRADED = "degraded"
+
+
+class DeploymentStatus(StrEnum):
+    ACTIVE = "active"
+    PAUSED = "paused"
+    FAILED = "failed"
+    TERMINATED = "terminated"
+
+
 class AgentStatus(StrEnum):
     RUNNING = "running"
     PAUSED = "paused"

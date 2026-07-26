@@ -177,6 +177,141 @@ def test_human_confirmation_verification_can_fail_action_and_operation() -> None
         store.capabilities[original_capability.id] = original_capability
 
 
+def test_operator_can_connect_provider_and_deploy_agent() -> None:
+    client = TestClient(create_app())
+
+    connection = client.post(
+        "/v1/provider-connections",
+        params={"created_by": "usr_ops"},
+        json={
+            "name": "OpenAI production",
+            "kind": "llm",
+            "provider": "openai",
+            "credential_ref": "secret://org_demo/openai/api-key",
+            "default_model": "gpt-5",
+            "allowed_models": ["gpt-5", "gpt-5-mini"],
+            "metadata": {"region": "global"},
+        },
+    )
+    assert connection.status_code == 200
+    connection_payload = connection.json()
+    assert connection_payload["status"] == "connected"
+    assert connection_payload["created_by"] == "usr_ops"
+    assert connection_payload["credential_ref"] == "secret://org_demo/openai/api-key"
+
+    listed = client.get("/v1/provider-connections", params={"kind": "llm"})
+    assert listed.status_code == 200
+    assert any(item["id"] == connection_payload["id"] for item in listed.json())
+
+    deployment = client.post(
+        "/v1/agents/agt_infra_jlm/deployments",
+        json={
+            "provider_connection_id": connection_payload["id"],
+            "model": "gpt-5-mini",
+            "deployed_by": "usr_ops",
+            "runtime_config": {"temperature": 0.2, "max_parallel_operations": 2},
+        },
+    )
+    assert deployment.status_code == 200
+    deployment_payload = deployment.json()
+    assert deployment_payload["status"] == "active"
+    assert deployment_payload["model"] == "gpt-5-mini"
+
+    agent = client.get("/v1/agents/agt_infra_jlm")
+    assert agent.status_code == 200
+    assert agent.json()["status"] == "running"
+    assert agent.json()["model_provider"] == connection_payload["id"]
+
+    pause = client.post(f"/v1/agent-deployments/{deployment_payload['id']}/pause")
+    assert pause.status_code == 200
+    assert pause.json()["status"] == "paused"
+    assert client.get("/v1/agents/agt_infra_jlm").json()["status"] == "paused"
+
+    resume = client.post(f"/v1/agent-deployments/{deployment_payload['id']}/resume")
+    assert resume.status_code == 200
+    assert resume.json()["status"] == "active"
+    assert client.get("/v1/agents/agt_infra_jlm").json()["status"] == "running"
+
+    terminate = client.post(f"/v1/agent-deployments/{deployment_payload['id']}/terminate")
+    assert terminate.status_code == 200
+    assert terminate.json()["status"] == "terminated"
+    assert client.get("/v1/agents/agt_infra_jlm").json()["status"] == "terminated"
+
+    audit = client.get("/v1/audit?environment_id=env_master_jlm")
+    assert audit.status_code == 200
+    audit_types = {item["event_type"] for item in audit.json()}
+    assert {
+        "agent.deployed",
+        "agent_deployment.paused",
+        "agent_deployment.resumed",
+        "agent_deployment.terminated",
+    }.issubset(audit_types)
+
+
+def test_deployment_rejects_disallowed_model() -> None:
+    client = TestClient(create_app())
+
+    connection = client.post(
+        "/v1/provider-connections",
+        json={
+            "name": "Restricted LLM",
+            "kind": "llm",
+            "provider": "openai",
+            "credential_ref": "secret://org_demo/restricted",
+            "allowed_models": ["approved-model"],
+        },
+    )
+    assert connection.status_code == 200
+
+    deployment = client.post(
+        "/v1/agents/agt_infra_jlm/deployments",
+        json={
+            "provider_connection_id": connection.json()["id"],
+            "model": "unapproved-model",
+            "deployed_by": "usr_ops",
+        },
+    )
+    assert deployment.status_code == 409
+
+
+def test_provider_connections_and_deployments_survive_store_recreation() -> None:
+    client = TestClient(create_app())
+    connection = client.post(
+        "/v1/provider-connections",
+        json={
+            "name": "Persistent LLM",
+            "kind": "llm",
+            "provider": "openai",
+            "credential_ref": "secret://org_demo/persistent",
+            "default_model": "gpt-5",
+            "allowed_models": ["gpt-5"],
+        },
+    )
+    assert connection.status_code == 200
+    deployment = client.post(
+        "/v1/agents/agt_infra_jlm/deployments",
+        json={
+            "provider_connection_id": connection.json()["id"],
+            "deployed_by": "usr_ops",
+        },
+    )
+    assert deployment.status_code == 200
+
+    get_store.cache_clear()
+    restarted_client = TestClient(create_app())
+
+    persisted_connection = restarted_client.get(
+        f"/v1/provider-connections/{connection.json()['id']}"
+    )
+    persisted_deployment = restarted_client.get(
+        f"/v1/agent-deployments/{deployment.json()['id']}"
+    )
+    assert persisted_connection.status_code == 200
+    assert persisted_connection.json()["provider"] == "openai"
+    assert persisted_deployment.status_code == 200
+    assert persisted_deployment.json()["provider_connection_id"] == connection.json()["id"]
+
+
 def test_runtime_handshake_requires_approval_then_verifies_and_remembers() -> None:
     client = TestClient(create_app())
 

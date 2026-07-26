@@ -7,16 +7,21 @@ from maggical.domain.enums import (
     ActionStatus,
     AgentStatus,
     ApprovalStatus,
+    ConnectionStatus,
+    DeploymentStatus,
     FactStatus,
     GoalStatus,
     PlanStatus,
     PolicyDecision,
+    ProviderKind,
     RuntimeStatus,
 )
 from maggical.domain.schemas import (
     Action,
     Agent,
     AgentCreate,
+    AgentDeployment,
+    AgentDeploymentCreate,
     AgentPatch,
     Approval,
     AuditEvent,
@@ -41,6 +46,9 @@ from maggical.domain.schemas import (
     PolicyRule,
     PolicySet,
     PolicySetCreate,
+    ProviderConnection,
+    ProviderConnectionCreate,
+    ProviderConnectionPatch,
     Source,
     SourceCreate,
     User,
@@ -96,6 +104,18 @@ class RuntimeStore:
 
     def seed(self) -> None:
         if "org_demo" in self.organizations:
+            if "prv_demo_llm" not in self.provider_connections and "usr_ops" in self.users:
+                self.provider_connections["prv_demo_llm"] = ProviderConnection(
+                    id="prv_demo_llm",
+                    organization_id="org_demo",
+                    name="Demo LLM Provider",
+                    kind=ProviderKind.LLM,
+                    provider="openai_compatible",
+                    credential_ref="secret://maggical/demo/openai-compatible",
+                    default_model="operator-choice",
+                    allowed_models=["operator-choice", "gpt-5"],
+                    created_by="usr_ops",
+                )
             return
 
         org = Organization(id="org_demo", name="Maggical Demo")
@@ -108,6 +128,18 @@ class RuntimeStore:
             roles=["owner", "approver"],
         )
         self.users[user.id] = user
+        provider_connection = ProviderConnection(
+            id="prv_demo_llm",
+            organization_id=org.id,
+            name="Demo LLM Provider",
+            kind=ProviderKind.LLM,
+            provider="openai_compatible",
+            credential_ref="secret://maggical/demo/openai-compatible",
+            default_model="operator-choice",
+            allowed_models=["operator-choice", "gpt-5"],
+            created_by=user.id,
+        )
+        self.provider_connections[provider_connection.id] = provider_connection
 
         env = Environment(
             id="env_master_jlm",
@@ -271,6 +303,188 @@ class RuntimeStore:
         )
         self.audit_events[event.id] = event
         return event
+
+    def create_provider_connection(
+        self,
+        organization_id: str,
+        data: ProviderConnectionCreate,
+        created_by: str | None = None,
+    ) -> ProviderConnection:
+        self.get(self.organizations, organization_id, "organization")
+        if created_by is not None:
+            user = self.get(self.users, created_by, "user")
+            if user.organization_id != organization_id:
+                raise ConflictError("provider connection creator must belong to organization")
+        connection = ProviderConnection(
+            id=self.ids.next("prv"),
+            organization_id=organization_id,
+            created_by=created_by,
+            **data.model_dump(),
+        )
+        self.provider_connections[connection.id] = connection
+        self.record_audit(
+            organization_id=organization_id,
+            actor_id=created_by,
+            event_type="provider_connection.created",
+            subject_type="provider_connection",
+            subject_id=connection.id,
+            payload=connection.model_dump(mode="json"),
+        )
+        return connection
+
+    def list_provider_connections(
+        self,
+        organization_id: str | None = None,
+        kind: str | None = None,
+        status: str | None = None,
+    ) -> list[ProviderConnection]:
+        connections = list(self.provider_connections.values())
+        if organization_id:
+            connections = [
+                connection
+                for connection in connections
+                if connection.organization_id == organization_id
+            ]
+        if kind:
+            connections = [connection for connection in connections if connection.kind == kind]
+        if status:
+            connections = [connection for connection in connections if connection.status == status]
+        return sorted(connections, key=lambda item: item.updated_at, reverse=True)
+
+    def patch_provider_connection(
+        self, connection_id: str, patch: ProviderConnectionPatch
+    ) -> ProviderConnection:
+        connection = self.get(self.provider_connections, connection_id, "provider connection")
+        updated = connection.model_copy(
+            update=patch.model_dump(exclude_none=True) | {"updated_at": datetime.now(UTC)}
+        )
+        self.provider_connections[connection.id] = updated
+        self.record_audit(
+            organization_id=updated.organization_id,
+            actor_id=updated.created_by,
+            event_type="provider_connection.updated",
+            subject_type="provider_connection",
+            subject_id=updated.id,
+            payload=patch.model_dump(exclude_none=True, mode="json"),
+        )
+        return updated
+
+    def provider_connection_health(self, connection_id: str) -> dict:
+        connection = self.get(self.provider_connections, connection_id, "provider connection")
+        return {
+            "provider_connection_id": connection.id,
+            "kind": connection.kind,
+            "provider": connection.provider,
+            "status": connection.status,
+            "healthy": connection.status == ConnectionStatus.CONNECTED,
+            "last_checked_at": connection.last_checked_at,
+        }
+
+    def create_agent_deployment(
+        self, agent_id: str, data: AgentDeploymentCreate
+    ) -> AgentDeployment:
+        agent = self.get(self.agents, agent_id, "agent")
+        connection = self.get(
+            self.provider_connections, data.provider_connection_id, "provider connection"
+        )
+        if connection.organization_id != agent.organization_id:
+            raise ConflictError("provider connection must belong to agent organization")
+        if connection.kind != ProviderKind.LLM:
+            raise ConflictError("agent deployments require an LLM provider connection")
+        if connection.status != ConnectionStatus.CONNECTED:
+            raise ConflictError("provider connection must be connected before deployment")
+        self.get(self.users, data.deployed_by, "user")
+
+        model = data.model or connection.default_model
+        if not model:
+            raise ConflictError("deployment requires a model or provider default_model")
+        if connection.allowed_models and model not in connection.allowed_models:
+            raise ConflictError(f"model is not allowed for provider connection: {model}")
+
+        now = datetime.now(UTC)
+        for deployment in self.agent_deployments.values():
+            if deployment.agent_id == agent.id and deployment.status == DeploymentStatus.ACTIVE:
+                self.agent_deployments[deployment.id] = deployment.model_copy(
+                    update={"status": DeploymentStatus.PAUSED, "updated_at": now}
+                )
+
+        deployment = AgentDeployment(
+            id=self.ids.next("dep"),
+            organization_id=agent.organization_id,
+            environment_id=agent.environment_id,
+            agent_id=agent.id,
+            model=model,
+            **data.model_dump(exclude={"model"}),
+        )
+        self.agent_deployments[deployment.id] = deployment
+
+        updated_agent = agent.model_copy(
+            update={
+                "status": AgentStatus.RUNNING,
+                "model_provider": connection.id,
+                "updated_at": now,
+            }
+        )
+        self.agents[agent.id] = updated_agent
+        self.record_audit(
+            organization_id=agent.organization_id,
+            environment_id=agent.environment_id,
+            actor_id=data.deployed_by,
+            event_type="agent.deployed",
+            subject_type="agent_deployment",
+            subject_id=deployment.id,
+            payload=deployment.model_dump(mode="json"),
+        )
+        return deployment
+
+    def list_agent_deployments(
+        self,
+        agent_id: str | None = None,
+        environment_id: str | None = None,
+        status: str | None = None,
+    ) -> list[AgentDeployment]:
+        deployments = list(self.agent_deployments.values())
+        if agent_id:
+            deployments = [deployment for deployment in deployments if deployment.agent_id == agent_id]
+        if environment_id:
+            deployments = [
+                deployment
+                for deployment in deployments
+                if deployment.environment_id == environment_id
+            ]
+        if status:
+            deployments = [deployment for deployment in deployments if deployment.status == status]
+        return sorted(deployments, key=lambda item: item.updated_at, reverse=True)
+
+    def update_agent_deployment_status(
+        self, deployment_id: str, status: DeploymentStatus, event_type: str
+    ) -> AgentDeployment:
+        deployment = self.get(self.agent_deployments, deployment_id, "agent deployment")
+        agent = self.get(self.agents, deployment.agent_id, "agent")
+        updated = deployment.model_copy(
+            update={"status": status, "updated_at": datetime.now(UTC)}
+        )
+        self.agent_deployments[deployment.id] = updated
+
+        agent_status = {
+            DeploymentStatus.ACTIVE: AgentStatus.RUNNING,
+            DeploymentStatus.PAUSED: AgentStatus.PAUSED,
+            DeploymentStatus.FAILED: AgentStatus.DEGRADED,
+            DeploymentStatus.TERMINATED: AgentStatus.TERMINATED,
+        }[status]
+        self.agents[agent.id] = agent.model_copy(
+            update={"status": agent_status, "updated_at": datetime.now(UTC)}
+        )
+        self.record_audit(
+            organization_id=deployment.organization_id,
+            environment_id=deployment.environment_id,
+            actor_id=deployment.deployed_by,
+            event_type=event_type,
+            subject_type="agent_deployment",
+            subject_id=deployment.id,
+            payload=updated.model_dump(mode="json"),
+        )
+        return updated
 
     def overview(self) -> Overview:
         action_counts = Counter(action.status for action in self.actions.values())

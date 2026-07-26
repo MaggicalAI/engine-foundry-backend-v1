@@ -8,12 +8,15 @@ from maggical.domain.enums import (
     AgentStatus,
     ApprovalStatus,
     AutonomyLevel,
+    ConnectionStatus,
+    DeploymentStatus,
     FactStatus,
     GoalStatus,
     MemoryKind,
     OperationStatus,
     PlanStatus,
     PolicyDecision,
+    ProviderKind,
     RuntimeStatus,
     VerificationStatus,
 )
@@ -41,6 +44,37 @@ class User(APIModel):
     name: str
     roles: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class ProviderConnectionCreate(APIModel):
+    name: str
+    kind: ProviderKind = ProviderKind.LLM
+    provider: str
+    credential_ref: str
+    default_model: str | None = None
+    allowed_models: list[str] = Field(default_factory=list)
+    base_url: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProviderConnection(ProviderConnectionCreate):
+    id: str
+    organization_id: str
+    status: ConnectionStatus = ConnectionStatus.CONNECTED
+    created_by: str | None = None
+    last_checked_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class ProviderConnectionPatch(APIModel):
+    name: str | None = None
+    status: ConnectionStatus | None = None
+    credential_ref: str | None = None
+    default_model: str | None = None
+    allowed_models: list[str] | None = None
+    base_url: str | None = None
+    metadata: dict[str, Any] | None = None
 
 
 class EnvironmentCreate(APIModel):
@@ -146,6 +180,23 @@ class AgentPatch(APIModel):
     policy_set_id: str | None = None
     capability_ids: list[str] | None = None
     description: str | None = None
+
+
+class AgentDeploymentCreate(APIModel):
+    provider_connection_id: str
+    model: str | None = None
+    deployed_by: str
+    runtime_config: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentDeployment(AgentDeploymentCreate):
+    id: str
+    organization_id: str
+    environment_id: str
+    agent_id: str
+    status: DeploymentStatus = DeploymentStatus.ACTIVE
+    deployed_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class GoalCreate(APIModel):

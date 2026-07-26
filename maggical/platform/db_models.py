@@ -29,6 +29,15 @@ class UserRecord(RuntimeRecordMixin, Base):
     __tablename__ = "users"
 
 
+class ProviderConnectionRecord(RuntimeRecordMixin, Base):
+    __tablename__ = "provider_connections"
+
+    provider: Mapped[str | None] = mapped_column(String(120), index=True, nullable=True)
+    credential_ref: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    default_model: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+
+
 class EnvironmentRecord(RuntimeRecordMixin, Base):
     __tablename__ = "environments"
 
@@ -63,6 +72,15 @@ class AgentRecord(RuntimeRecordMixin, Base):
 
     owner_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
     policy_set_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+
+
+class AgentDeploymentRecord(RuntimeRecordMixin, Base):
+    __tablename__ = "agent_deployments"
+
+    provider_connection_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
+    deployed_by: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    deployed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, nullable=True)
 
 
 class GoalRecord(RuntimeRecordMixin, Base):
@@ -166,3 +184,4 @@ Index("ix_world_assertions_env_predicate", WorldAssertionRecord.environment_id, 
 Index("ix_audit_events_env_created", AuditEventRecord.environment_id, AuditEventRecord.created_at)
 Index("ix_observations_env_received", ObservationRecord.environment_id, ObservationRecord.received_at)
 Index("ix_operations_action_status", OperationRecord.action_id, OperationRecord.status)
+Index("ix_deployments_agent_status", AgentDeploymentRecord.agent_id, AgentDeploymentRecord.status)
