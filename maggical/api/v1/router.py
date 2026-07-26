@@ -42,6 +42,7 @@ from maggical.domain.schemas import (
     Source,
     SourceCreate,
     Verification,
+    VerificationDecision,
     WorldAssertion,
 )
 from maggical.platform.dependencies import get_store
@@ -483,6 +484,80 @@ def operation_worker_status(request: Request) -> dict:
 @router.get("/verification/strategies")
 def list_verification_strategies(store: Store) -> dict[str, list[str]]:
     return {"registered_strategies": store.verification_strategies.methods()}
+
+
+@router.get("/verifications", response_model=list[Verification])
+def list_verifications(
+    store: Store,
+    status: str | None = None,
+    method: str | None = None,
+    agent_id: str | None = None,
+    environment_id: str | None = None,
+    action_id: str | None = None,
+) -> list[Verification]:
+    return store.list_verifications(
+        status=status,
+        method=method,
+        agent_id=agent_id,
+        environment_id=environment_id,
+        action_id=action_id,
+    )
+
+
+@router.get("/verifications/{verification_id}", response_model=Verification)
+def get_verification(verification_id: str, store: Store) -> Verification:
+    try:
+        return store.get(store.verifications, verification_id, "verification")
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/verifications/{verification_id}/confirm", response_model=Verification)
+def confirm_verification(
+    verification_id: str, decision: VerificationDecision, store: Store
+) -> Verification:
+    try:
+        return store.confirm_verification(
+            verification_id,
+            decision.decided_by,
+            decision.reason,
+            decision.evidence,
+            decision.confidence,
+        )
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/verifications/{verification_id}/fail", response_model=Verification)
+def fail_verification(
+    verification_id: str, decision: VerificationDecision, store: Store
+) -> Verification:
+    try:
+        return store.fail_verification(
+            verification_id,
+            decision.decided_by,
+            decision.reason,
+            decision.evidence,
+            decision.confidence,
+        )
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/verifications/{verification_id}/mark-uncertain", response_model=Verification)
+def mark_verification_uncertain(
+    verification_id: str, decision: VerificationDecision, store: Store
+) -> Verification:
+    try:
+        return store.mark_verification_uncertain(
+            verification_id,
+            decision.decided_by,
+            decision.reason,
+            decision.evidence,
+            decision.confidence,
+        )
+    except Exception as exc:
+        raise translate_error(exc) from exc
 
 
 @router.get("/approvals", response_model=list[Approval])

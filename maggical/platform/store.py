@@ -44,6 +44,7 @@ from maggical.domain.schemas import (
     Source,
     SourceCreate,
     User,
+    Verification,
     WorldAssertion,
 )
 from maggical.platform.ids import IdFactory
@@ -500,6 +501,58 @@ class RuntimeStore:
 
     def verify_action(self, action_id: str) -> Action:
         return self.verification_service.verify_action(action_id)
+
+    def list_verifications(
+        self,
+        status: str | None = None,
+        method: str | None = None,
+        agent_id: str | None = None,
+        environment_id: str | None = None,
+        action_id: str | None = None,
+    ) -> list[Verification]:
+        return self.verification_service.list_verifications(
+            status=status,
+            method=method,
+            agent_id=agent_id,
+            environment_id=environment_id,
+            action_id=action_id,
+        )
+
+    def confirm_verification(
+        self,
+        verification_id: str,
+        decided_by: str,
+        reason: str,
+        evidence: dict,
+        confidence: float,
+    ) -> Verification:
+        return self.verification_service.confirm(
+            verification_id, decided_by, reason, evidence, confidence
+        )
+
+    def fail_verification(
+        self,
+        verification_id: str,
+        decided_by: str,
+        reason: str,
+        evidence: dict,
+        confidence: float,
+    ) -> Verification:
+        return self.verification_service.fail(
+            verification_id, decided_by, reason, evidence, confidence
+        )
+
+    def mark_verification_uncertain(
+        self,
+        verification_id: str,
+        decided_by: str,
+        reason: str,
+        evidence: dict,
+        confidence: float,
+    ) -> Verification:
+        return self.verification_service.mark_uncertain(
+            verification_id, decided_by, reason, evidence, confidence
+        )
 
     def create_memory(self, data: MemoryCreate) -> Memory:
         return self.memory_service.create(data)

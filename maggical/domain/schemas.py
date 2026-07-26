@@ -333,6 +333,15 @@ class Verification(APIModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
     confidence: float = Field(default=0, ge=0, le=1)
     verified_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class VerificationDecision(APIModel):
+    decided_by: str
+    reason: str
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(default=1, ge=0, le=1)
 
 
 class MemoryCreate(APIModel):

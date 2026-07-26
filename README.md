@@ -116,6 +116,11 @@ Useful endpoints:
 
 ```text
 GET /v1/verification/strategies
+GET /v1/verifications
+GET /v1/verifications/{verification_id}
+POST /v1/verifications/{verification_id}/confirm
+POST /v1/verifications/{verification_id}/fail
+POST /v1/verifications/{verification_id}/mark-uncertain
 POST /v1/actions/{action_id}/verify
 GET /v1/actions/{action_id}/verification
 ```

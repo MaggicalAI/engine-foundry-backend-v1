@@ -17,6 +17,166 @@ def test_operator_console_is_served() -> None:
     assert "loadConsole" in script.text
 
 
+def test_pending_verification_can_be_listed_filtered_and_confirmed() -> None:
+    client = TestClient(create_app())
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "capability": "traffic.query",
+            "input": {"area": "manual-confirmation"},
+            "expected_outcome": {
+                "type": "traffic_context_returned.manual",
+                "requires_followup_observation": True,
+            },
+            "idempotency_key": "traffic-context-manual-confirmation",
+        },
+    )
+    assert action.status_code == 200
+
+    run = client.post(f"/v1/operations/{action.json()['operation_id']}/run")
+    assert run.status_code == 200
+    assert run.json()["status"] == "verification_pending"
+
+    pending_action = client.get(f"/v1/actions/{action.json()['id']}")
+    assert pending_action.status_code == 200
+    verification_id = pending_action.json()["verification_id"]
+    assert verification_id
+
+    queue = client.get(
+        "/v1/verifications",
+        params={
+            "status": "pending",
+            "method": "subsequent_observation",
+            "agent_id": "agt_infra_jlm",
+            "environment_id": "env_master_jlm",
+        },
+    )
+    assert queue.status_code == 200
+    assert any(item["id"] == verification_id for item in queue.json())
+
+    confirmed = client.post(
+        f"/v1/verifications/{verification_id}/confirm",
+        json={
+            "decided_by": "usr_ops",
+            "reason": "Operator saw municipal confirmation.",
+            "evidence": {"source": "operator_console"},
+            "confidence": 0.98,
+        },
+    )
+    assert confirmed.status_code == 200
+    assert confirmed.json()["status"] == "verified"
+    assert confirmed.json()["evidence"]["manual_decision"]["decided_by"] == "usr_ops"
+
+    completed_action = client.get(f"/v1/actions/{action.json()['id']}")
+    assert completed_action.status_code == 200
+    assert completed_action.json()["status"] == "succeeded"
+
+    operation = client.get(f"/v1/operations/{action.json()['operation_id']}")
+    assert operation.status_code == 200
+    assert operation.json()["status"] == "succeeded"
+
+    stale_decision = client.post(
+        f"/v1/verifications/{verification_id}/confirm",
+        json={"decided_by": "usr_ops", "reason": "Duplicate decision."},
+    )
+    assert stale_decision.status_code == 409
+
+
+def test_pending_verification_can_be_marked_uncertain() -> None:
+    client = TestClient(create_app())
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "capability": "traffic.query",
+            "input": {"area": "manual-uncertain"},
+            "expected_outcome": {
+                "type": "traffic_context_returned.uncertain",
+                "requires_followup_observation": True,
+            },
+            "idempotency_key": "traffic-context-manual-uncertain",
+        },
+    )
+    assert action.status_code == 200
+    run = client.post(f"/v1/operations/{action.json()['operation_id']}/run")
+    assert run.status_code == 200
+
+    pending_action = client.get(f"/v1/actions/{action.json()['id']}")
+    verification_id = pending_action.json()["verification_id"]
+
+    uncertain = client.post(
+        f"/v1/verifications/{verification_id}/mark-uncertain",
+        json={
+            "decided_by": "usr_ops",
+            "reason": "Evidence sources disagree.",
+            "evidence": {"source": "manual_review"},
+            "confidence": 0.6,
+        },
+    )
+    assert uncertain.status_code == 200
+    assert uncertain.json()["status"] == "uncertain"
+
+    action_status = client.get(f"/v1/actions/{action.json()['id']}")
+    operation = client.get(f"/v1/operations/{action.json()['operation_id']}")
+    assert action_status.json()["status"] == "uncertain"
+    assert operation.json()["status"] == "uncertain"
+
+
+def test_human_confirmation_verification_can_fail_action_and_operation() -> None:
+    client = TestClient(create_app())
+    store = get_store()
+    capability = store.find_capability_by_key("traffic.query")
+    original_capability = capability
+    store.capabilities[capability.id] = capability.model_copy(
+        update={"verification_method": "human_confirmation"}
+    )
+    try:
+        action = client.post(
+            "/v1/actions/propose",
+            json={
+                "agent_id": "agt_infra_jlm",
+                "goal_id": "goal_delivery_continuity",
+                "capability": "traffic.query",
+                "input": {"area": "human-confirmation"},
+                "expected_outcome": {"type": "traffic_context_returned"},
+                "idempotency_key": "traffic-context-human-confirmation",
+            },
+        )
+        assert action.status_code == 200
+
+        run = client.post(f"/v1/operations/{action.json()['operation_id']}/run")
+        assert run.status_code == 200
+        assert run.json()["status"] == "verification_pending"
+
+        pending_action = client.get(f"/v1/actions/{action.json()['id']}")
+        verification_id = pending_action.json()["verification_id"]
+        verification = client.get(f"/v1/verifications/{verification_id}")
+        assert verification.status_code == 200
+        assert verification.json()["method"] == "human_confirmation"
+
+        failed = client.post(
+            f"/v1/verifications/{verification_id}/fail",
+            json={
+                "decided_by": "usr_ops",
+                "reason": "Operator rejected the claimed result.",
+                "evidence": {"source": "operator_review"},
+                "confidence": 0.95,
+            },
+        )
+        assert failed.status_code == 200
+        assert failed.json()["status"] == "failed"
+
+        failed_action = client.get(f"/v1/actions/{action.json()['id']}")
+        operation = client.get(f"/v1/operations/{action.json()['operation_id']}")
+        assert failed_action.json()["status"] == "failed"
+        assert operation.json()["status"] == "failed"
+    finally:
+        store.capabilities[original_capability.id] = original_capability
+
+
 def test_runtime_handshake_requires_approval_then_verifies_and_remembers() -> None:
     client = TestClient(create_app())
 

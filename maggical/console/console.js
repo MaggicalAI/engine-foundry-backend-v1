@@ -60,13 +60,14 @@ async function loadConsole() {
   }
   state.busy = true;
   try {
-    const [health, overview, agents, approvals, operations, audit, strategies, worker] =
+    const [health, overview, agents, approvals, operations, verifications, audit, strategies, worker] =
       await Promise.all([
         api("/health"),
         api("/overview"),
         api("/agents"),
         api("/approvals"),
         api("/operations"),
+        api("/verifications"),
         api("/audit"),
         api("/verification/strategies"),
         api("/operations/worker/status"),
@@ -82,7 +83,7 @@ async function loadConsole() {
     renderOperations(operations, worker);
     renderStrategies(strategies);
     renderAgentState();
-    await renderVerifications();
+    renderVerifications(verifications);
     renderAudit(audit);
   } catch (error) {
     toast(`Console refresh failed: ${error.message}`);
@@ -237,40 +238,48 @@ function renderAgentState() {
   `;
 }
 
-async function renderVerifications() {
-  const actions = state.agentState?.recent_actions ?? [];
-  const verifications = await Promise.all(
-    actions
-      .filter((action) => action.verification_id)
-      .map(async (action) => {
-        try {
-          return { action, verification: await api(`/actions/${action.id}/verification`) };
-        } catch {
-          return { action, verification: null };
-        }
-      }),
-  );
-
+function renderVerifications(verifications) {
   setText("verificationCount", verifications.length);
   $("verificationsList").innerHTML =
     verifications
       .map(
-        ({ action, verification }) => `
+        (verification) => `
           <article class="item">
             <div class="row">
               <div class="stack">
-                <span class="item-title">${action.capability}</span>
-                <span class="meta">${action.id}</span>
+                <span class="item-title">${verification.method}</span>
+                <span class="meta">${verification.id} · action ${verification.action_id}</span>
               </div>
-              ${statusBadge(verification?.status ?? action.status)}
+              ${statusBadge(verification.status)}
             </div>
-            <div class="meta">${verification?.method ?? "unknown"} · confidence ${
-              verification?.confidence ?? 0
-            }</div>
+            <div class="meta">confidence ${verification.confidence} · ${formatTime(verification.updated_at)}</div>
+            ${
+              verification.status === "pending"
+                ? `<div class="item-actions">
+                    <button type="button" data-confirm-verification="${verification.id}">Confirm</button>
+                    <button type="button" data-fail-verification="${verification.id}">Fail</button>
+                    <button type="button" data-uncertain-verification="${verification.id}">Uncertain</button>
+                  </div>`
+                : ""
+            }
           </article>
         `,
       )
       .join("") || empty("No action verifications");
+
+  document.querySelectorAll("[data-confirm-verification]").forEach((button) => {
+    button.addEventListener("click", () =>
+      decideVerification(button.dataset.confirmVerification, "confirm"),
+    );
+  });
+  document.querySelectorAll("[data-fail-verification]").forEach((button) => {
+    button.addEventListener("click", () => decideVerification(button.dataset.failVerification, "fail"));
+  });
+  document.querySelectorAll("[data-uncertain-verification]").forEach((button) => {
+    button.addEventListener("click", () =>
+      decideVerification(button.dataset.uncertainVerification, "mark-uncertain"),
+    );
+  });
 }
 
 function renderAudit(audit) {
@@ -317,6 +326,20 @@ async function verifyAction(actionId) {
   await loadConsole();
 }
 
+async function decideVerification(verificationId, decision) {
+  await api(`/verifications/${verificationId}/${decision}`, {
+    method: "POST",
+    body: JSON.stringify({
+      decided_by: "usr_ops",
+      reason: `Operator console marked verification ${decision}.`,
+      evidence: { source: "operator_console" },
+      confidence: decision === "confirm" ? 0.98 : 0.7,
+    }),
+  });
+  toast("Verification updated");
+  await loadConsole();
+}
+
 async function createDemoAction(kind) {
   const routePayload = {
     agent_id: "agt_infra_jlm",
@@ -335,9 +358,21 @@ async function createDemoAction(kind) {
     expected_outcome: { type: "traffic_context_returned" },
     idempotency_key: `console-traffic-${Date.now()}`,
   };
+  const evidencePayload = {
+    agent_id: "agt_infra_jlm",
+    goal_id: "goal_delivery_continuity",
+    capability: "traffic.query",
+    input: { area: "evidence-gated" },
+    expected_outcome: {
+      type: "traffic_context_returned.evidence",
+      requires_followup_observation: true,
+    },
+    idempotency_key: `console-evidence-${Date.now()}`,
+  };
+  const payloads = { route: routePayload, traffic: trafficPayload, evidence: evidencePayload };
   await api("/actions/propose", {
     method: "POST",
-    body: JSON.stringify(kind === "route" ? routePayload : trafficPayload),
+    body: JSON.stringify(payloads[kind]),
   });
   toast("Action proposed");
   await loadConsole();
@@ -355,5 +390,6 @@ $("runNextButton").addEventListener("click", async () => {
 });
 $("demoRouteButton").addEventListener("click", () => createDemoAction("route"));
 $("demoTrafficButton").addEventListener("click", () => createDemoAction("traffic"));
+$("demoEvidenceButton").addEventListener("click", () => createDemoAction("evidence"));
 
 loadConsole();
