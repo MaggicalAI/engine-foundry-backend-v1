@@ -29,6 +29,12 @@ API docs:
 http://127.0.0.1:8000/docs
 ```
 
+Operator console:
+
+```text
+http://127.0.0.1:8000/console
+```
+
 ## Database
 
 For PostgreSQL, set `MAGGICAL_DATABASE_URL` before running migrations or starting the API:

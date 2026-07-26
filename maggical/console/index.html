@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Maggical Operator Console</title>
+    <link rel="stylesheet" href="/console/assets/console.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Maggical Runtime</p>
+          <h1>Operator Console</h1>
+        </div>
+        <div class="actions">
+          <button id="refreshButton" type="button">Refresh</button>
+          <button id="runNextButton" type="button" class="primary">Run next</button>
+        </div>
+      </header>
+
+      <section class="metrics" aria-label="Runtime metrics">
+        <article>
+          <span>Runtime</span>
+          <strong id="metricRuntime">-</strong>
+        </article>
+        <article>
+          <span>Agents</span>
+          <strong id="metricAgents">-</strong>
+        </article>
+        <article>
+          <span>Pending approvals</span>
+          <strong id="metricApprovals">-</strong>
+        </article>
+        <article>
+          <span>Operations</span>
+          <strong id="metricOperations">-</strong>
+        </article>
+      </section>
+
+      <section class="workspace">
+        <aside class="sidebar">
+          <section>
+            <div class="section-title">
+              <h2>Agents</h2>
+            </div>
+            <div id="agentsList" class="agent-list"></div>
+          </section>
+
+          <section>
+            <div class="section-title">
+              <h2>New Action</h2>
+            </div>
+            <div class="quick-actions">
+              <button id="demoRouteButton" type="button">Route update</button>
+              <button id="demoTrafficButton" type="button">Traffic query</button>
+            </div>
+          </section>
+
+          <section>
+            <div class="section-title">
+              <h2>Verification</h2>
+            </div>
+            <div id="verificationStrategies" class="pill-row"></div>
+          </section>
+        </aside>
+
+        <section class="main-grid">
+          <section class="panel large">
+            <div class="section-title">
+              <h2>Approvals</h2>
+              <span id="approvalCount" class="count">0</span>
+            </div>
+            <div id="approvalsList" class="item-list"></div>
+          </section>
+
+          <section class="panel large">
+            <div class="section-title">
+              <h2>Operations</h2>
+              <span id="workerStatus" class="count">idle</span>
+            </div>
+            <div id="operationsList" class="item-list"></div>
+          </section>
+
+          <section class="panel">
+            <div class="section-title">
+              <h2>Agent State</h2>
+              <span id="activeAgentName" class="count">none</span>
+            </div>
+            <div id="agentState" class="state-grid"></div>
+          </section>
+
+          <section class="panel">
+            <div class="section-title">
+              <h2>Action Verification</h2>
+              <span id="verificationCount" class="count">0</span>
+            </div>
+            <div id="verificationsList" class="item-list compact"></div>
+          </section>
+
+          <section class="panel wide">
+            <div class="section-title">
+              <h2>Audit Trail</h2>
+              <span id="auditCount" class="count">0</span>
+            </div>
+            <div id="auditList" class="timeline"></div>
+          </section>
+        </section>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="/console/assets/console.js"></script>
+  </body>
+</html>

@@ -1,12 +1,18 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from maggical.api.v1.router import router as v1_router
 from maggical.platform.config import get_settings
 from maggical.platform.dependencies import get_store
 from maggical.platform.worker import OperationWorker
+
+
+CONSOLE_DIR = Path(__file__).parent / "console"
 
 
 def create_app() -> FastAPI:
@@ -49,6 +55,17 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(v1_router, prefix="/v1")
+
+    if CONSOLE_DIR.exists():
+        app.mount(
+            "/console/assets",
+            StaticFiles(directory=CONSOLE_DIR),
+            name="console_assets",
+        )
+
+        @app.get("/console", include_in_schema=False)
+        def operator_console() -> FileResponse:
+            return FileResponse(CONSOLE_DIR / "index.html")
 
     @app.get("/")
     def root() -> dict[str, str]:

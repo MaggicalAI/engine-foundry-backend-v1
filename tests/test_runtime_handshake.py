@@ -5,6 +5,18 @@ from maggical.platform.dependencies import get_store
 from maggical.platform.worker import OperationWorker
 
 
+def test_operator_console_is_served() -> None:
+    client = TestClient(create_app())
+
+    console = client.get("/console")
+    script = client.get("/console/assets/console.js")
+
+    assert console.status_code == 200
+    assert "Operator Console" in console.text
+    assert script.status_code == 200
+    assert "loadConsole" in script.text
+
+
 def test_runtime_handshake_requires_approval_then_verifies_and_remembers() -> None:
     client = TestClient(create_app())
 
