@@ -42,6 +42,36 @@ class EnvironmentRecord(RuntimeRecordMixin, Base):
     __tablename__ = "environments"
 
 
+class CityNeighborhoodRecord(RuntimeRecordMixin, Base):
+    __tablename__ = "city_neighborhoods"
+
+    code: Mapped[str | None] = mapped_column(String(120), index=True, nullable=True)
+
+
+class CityIngestionBatchRecord(RuntimeRecordMixin, Base):
+    __tablename__ = "city_ingestion_batches"
+
+    source_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(240), index=True, nullable=True)
+
+
+class CityMetricSnapshotRecord(RuntimeRecordMixin, Base):
+    __tablename__ = "city_metric_snapshots"
+
+    neighborhood_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    source_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    metric: Mapped[str | None] = mapped_column(String(160), index=True, nullable=True)
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class InvestmentScenarioRecord(RuntimeRecordMixin, Base):
+    __tablename__ = "investment_scenarios"
+
+    neighborhood_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    model_version: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+
+
 class EntityRecord(RuntimeRecordMixin, Base):
     __tablename__ = "entities"
 

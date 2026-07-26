@@ -26,6 +26,8 @@ from maggical.domain.schemas import (
     Approval,
     AuditEvent,
     Capability,
+    CityNeighborhoodCreate,
+    CityIngestionRequest,
     CapabilityCreate,
     Entity,
     EntityCreate,
@@ -56,11 +58,13 @@ from maggical.domain.schemas import (
     User,
     Verification,
     WorldAssertion,
+    InvestmentScenarioCreate,
 )
 from maggical.platform.ids import IdFactory
 from maggical.platform.database import SessionLocal
 from maggical.platform.persistence import COLLECTIONS, PersistedCollection
 from maggical.services.actions import ActionService
+from maggical.services.city_intelligence import CityIntelligenceService
 from maggical.services.approvals import ApprovalService
 from maggical.services.memory import MemoryService
 from maggical.services.observations import ObservationService
@@ -100,8 +104,16 @@ class RuntimeStore:
         self.approval_service = ApprovalService(self)
         self.verification_service = VerificationService(self)
         self.memory_service = MemoryService(self)
+        self.city_intelligence_service = CityIntelligenceService(self)
         self.conflict_error = ConflictError
         self.capability_adapters = build_default_registry()
+        from maggical.capabilities.city_adapters import (
+            CityContextQueryAdapter,
+            FinanceScenarioSimulationAdapter,
+        )
+
+        self.capability_adapters.register(CityContextQueryAdapter(self))
+        self.capability_adapters.register(FinanceScenarioSimulationAdapter(self))
         self.verification_strategies = build_default_verification_registry()
 
     def seed(self) -> None:
@@ -118,6 +130,7 @@ class RuntimeStore:
                     allowed_models=["operator-choice", "gpt-5"],
                     created_by="usr_ops",
                 )
+            self._ensure_jerusalem_city_intelligence()
             return
 
         org = Organization(id="org_demo", name="Maggical Demo")
@@ -185,6 +198,42 @@ class RuntimeStore:
         )
         self.sources[source.id] = source
 
+        neighborhoods = [
+            ("Rehavia", "JLM_REHAVIA", [35.213, 31.778]),
+            ("Katamon", "JLM_KATAMON", [35.213, 31.761]),
+            ("City Center", "JLM_CITY_CENTER", [35.216, 31.781]),
+        ]
+        for name, code, coordinates in neighborhoods:
+            neighborhood = self.city_intelligence_service.create_neighborhood(
+                CityNeighborhoodCreate(
+                    environment_id=env.id,
+                    canonical_name=name,
+                    code=code,
+                    geometry={"type": "Point", "coordinates": coordinates},
+                )
+            )
+
+        self.city_intelligence_service.ingest(
+            CityIngestionRequest(
+                source_id=source.id,
+                idempotency_key="seed-jerusalem-city-metrics-v1",
+                records=[
+                    {
+                        "neighborhood_id": neighborhood.id,
+                        "metric": "market.annual_growth_rate",
+                        "value": growth,
+                        "unit": "ratio",
+                        "confidence": 0.78,
+                    }
+                    for neighborhood, growth in zip(
+                        self.city_intelligence_service.list_neighborhoods(env.id),
+                        [0.035, 0.042, 0.028],
+                        strict=True,
+                    )
+                ],
+            )
+        )
+
         cap_route = Capability(
             id="cap_route_update",
             key="route.update",
@@ -208,6 +257,24 @@ class RuntimeStore:
         )
         self.capabilities[cap_route.id] = cap_route
         self.capabilities[cap_query.id] = cap_query
+        self.capabilities["cap_city_context_query"] = Capability(
+            id="cap_city_context_query",
+            key="city.context.query",
+            name="Query Jerusalem city context",
+            description="Returns evidence-backed, current neighborhood context for an agent.",
+            risk_class="low",
+            geographic_availability=[env.id],
+            verification_method="provider_confirmation",
+        )
+        self.capabilities["cap_finance_scenario_simulate"] = Capability(
+            id="cap_finance_scenario_simulate",
+            key="finance.scenario.simulate",
+            name="Simulate investment scenario",
+            description="Runs a versioned deterministic financial scenario over a city context snapshot.",
+            risk_class="medium",
+            geographic_availability=[env.id],
+            verification_method="provider_confirmation",
+        )
 
         policy = PolicySet(
             id="pol_default",
@@ -241,7 +308,12 @@ class RuntimeStore:
             model_provider="external",
             owner_id=user.id,
             policy_set_id=policy.id,
-            capability_ids=[cap_route.id, cap_query.id],
+            capability_ids=[
+                cap_route.id,
+                cap_query.id,
+                "cap_city_context_query",
+                "cap_finance_scenario_simulate",
+            ],
             description="Maintains operational continuity during city infrastructure disruptions.",
         )
         self.agents[agent.id] = agent
@@ -276,6 +348,82 @@ class RuntimeStore:
             subject_id=env.id,
             payload={"reference_workflow": "jerusalem_infrastructure_disruption"},
         )
+        self._ensure_jerusalem_city_intelligence()
+
+    def _ensure_jerusalem_city_intelligence(self) -> None:
+        """Backfill additive demo city intelligence for existing local databases."""
+        env = self.environments.get("env_master_jlm")
+        source = self.sources.get("src_municipality")
+        if env is None or source is None:
+            return
+        if not self.city_intelligence_service.list_neighborhoods(env.id):
+            for name, code, coordinates in [
+                ("Rehavia", "JLM_REHAVIA", [35.213, 31.778]),
+                ("Katamon", "JLM_KATAMON", [35.213, 31.761]),
+                ("City Center", "JLM_CITY_CENTER", [35.216, 31.781]),
+            ]:
+                self.city_intelligence_service.create_neighborhood(
+                    CityNeighborhoodCreate(
+                        environment_id=env.id,
+                        canonical_name=name,
+                        code=code,
+                        geometry={"type": "Point", "coordinates": coordinates},
+                    )
+                )
+        if not self.city_ingestion_batches:
+            self.city_intelligence_service.ingest(
+                CityIngestionRequest(
+                    source_id=source.id,
+                    idempotency_key="seed-jerusalem-city-metrics-v1",
+                    records=[
+                        {
+                            "neighborhood_id": neighborhood.id,
+                            "metric": "market.annual_growth_rate",
+                            "value": growth,
+                            "unit": "ratio",
+                            "confidence": 0.78,
+                        }
+                        for neighborhood, growth in zip(
+                            self.city_intelligence_service.list_neighborhoods(env.id),
+                            [0.035, 0.042, 0.028],
+                            strict=True,
+                        )
+                    ],
+                )
+            )
+        capabilities = {
+            "city.context.query": Capability(
+                id="cap_city_context_query",
+                key="city.context.query",
+                name="Query Jerusalem city context",
+                description="Returns evidence-backed, current neighborhood context for an agent.",
+                risk_class="low",
+                geographic_availability=[env.id],
+                verification_method="provider_confirmation",
+            ),
+            "finance.scenario.simulate": Capability(
+                id="cap_finance_scenario_simulate",
+                key="finance.scenario.simulate",
+                name="Simulate investment scenario",
+                description="Runs a versioned deterministic financial scenario over a city context snapshot.",
+                risk_class="medium",
+                geographic_availability=[env.id],
+                verification_method="provider_confirmation",
+            ),
+        }
+        for key, capability in capabilities.items():
+            if not any(item.key == key for item in self.capabilities.values()):
+                self.capabilities[capability.id] = capability
+        agent = self.agents.get("agt_infra_jlm")
+        if agent:
+            capability_ids = list(agent.capability_ids)
+            for capability in capabilities.values():
+                if capability.id not in capability_ids:
+                    capability_ids.append(capability.id)
+            if capability_ids != agent.capability_ids:
+                self.agents[agent.id] = agent.model_copy(
+                    update={"capability_ids": capability_ids, "updated_at": datetime.now(UTC)}
+                )
 
     def get(self, collection: dict[str, T], item_id: str, name: str) -> T:
         try:
@@ -604,6 +752,18 @@ class RuntimeStore:
 
     def create_observation(self, data: ObservationCreate) -> Observation:
         return self.observation_service.ingest(data)
+
+    def create_city_neighborhood(self, data: CityNeighborhoodCreate):
+        return self.city_intelligence_service.create_neighborhood(data)
+
+    def ingest_city_metrics(self, data: CityIngestionRequest):
+        return self.city_intelligence_service.ingest(data)
+
+    def city_neighborhood_context(self, neighborhood_id: str):
+        return self.city_intelligence_service.neighborhood_context(neighborhood_id)
+
+    def create_investment_scenario(self, data: InvestmentScenarioCreate):
+        return self.city_intelligence_service.create_scenario(data)
 
     def create_agent(self, organization_id: str, data: AgentCreate) -> Agent:
         self.get(self.organizations, organization_id, "organization")

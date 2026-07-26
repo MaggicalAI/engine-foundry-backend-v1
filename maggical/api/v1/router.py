@@ -22,6 +22,10 @@ from maggical.domain.schemas import (
     AuditEvent,
     Capability,
     CapabilityCreate,
+    CityIngestionBatch,
+    CityIngestionRequest,
+    CityNeighborhood,
+    CityNeighborhoodCreate,
     Entity,
     EntityCreate,
     Environment,
@@ -29,11 +33,14 @@ from maggical.domain.schemas import (
     EnvironmentQuery,
     Goal,
     GoalCreate,
+    InvestmentScenario,
+    InvestmentScenarioCreate,
     Memory,
     MemoryCreate,
     Observation,
     ObservationCreate,
     Operation,
+    NeighborhoodContext,
     OperatorContext,
     OperatorDashboard,
     Overview,
@@ -247,6 +254,64 @@ def get_environment_state(environment_id: str, store: Store) -> list[WorldAssert
 def get_environment_changes(environment_id: str, store: Store) -> list[AuditEvent]:
     try:
         return store.list_environment_changes(environment_id)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/city/neighborhoods", response_model=CityNeighborhood)
+def create_city_neighborhood(data: CityNeighborhoodCreate, store: Store) -> CityNeighborhood:
+    try:
+        return store.create_city_neighborhood(data)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.get("/city/environments/{environment_id}/neighborhoods", response_model=list[CityNeighborhood])
+def list_city_neighborhoods(environment_id: str, store: Store) -> list[CityNeighborhood]:
+    try:
+        return store.city_intelligence_service.list_neighborhoods(environment_id)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.get("/city/neighborhoods/{neighborhood_id}/context", response_model=NeighborhoodContext)
+def get_neighborhood_context(neighborhood_id: str, store: Store) -> NeighborhoodContext:
+    try:
+        return store.city_neighborhood_context(neighborhood_id)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/city/ingestion", response_model=CityIngestionBatch)
+def ingest_city_metrics(data: CityIngestionRequest, store: Store) -> CityIngestionBatch:
+    try:
+        return store.ingest_city_metrics(data)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.post("/city/scenarios", response_model=InvestmentScenario)
+def create_investment_scenario(data: InvestmentScenarioCreate, store: Store) -> InvestmentScenario:
+    try:
+        return store.create_investment_scenario(data)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.get("/city/environments/{environment_id}/scenarios", response_model=list[InvestmentScenario])
+def list_investment_scenarios(
+    environment_id: str, store: Store, neighborhood_id: str | None = None
+) -> list[InvestmentScenario]:
+    try:
+        return store.city_intelligence_service.list_scenarios(environment_id, neighborhood_id)
+    except Exception as exc:
+        raise translate_error(exc) from exc
+
+
+@router.get("/city/scenarios/{scenario_id}", response_model=InvestmentScenario)
+def get_investment_scenario(scenario_id: str, store: Store) -> InvestmentScenario:
+    try:
+        return store.get(store.investment_scenarios, scenario_id, "investment scenario")
     except Exception as exc:
         raise translate_error(exc) from exc
 

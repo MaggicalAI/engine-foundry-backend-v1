@@ -442,6 +442,126 @@ class EnvironmentQuery(APIModel):
     as_of: datetime | None = None
 
 
+class CityNeighborhoodCreate(APIModel):
+    environment_id: str
+    canonical_name: str
+    code: str
+    geometry: dict[str, Any] = Field(default_factory=dict)
+    aliases: list[str] = Field(default_factory=list)
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
+class CityNeighborhood(CityNeighborhoodCreate):
+    id: str
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class CityMetricInput(APIModel):
+    neighborhood_id: str
+    metric: str
+    value: float
+    unit: str
+    observed_at: datetime = Field(default_factory=utc_now)
+    confidence: float = Field(default=0.8, ge=0, le=1)
+    evidence_uri: str | None = None
+    dimensions: dict[str, Any] = Field(default_factory=dict)
+
+
+class CityIngestionRequest(APIModel):
+    source_id: str
+    idempotency_key: str = Field(min_length=1, max_length=240)
+    schema_version: str = "city-metric.v1"
+    records: list[CityMetricInput] = Field(min_length=1, max_length=1000)
+
+
+class CityMetricSnapshot(APIModel):
+    id: str
+    environment_id: str
+    neighborhood_id: str
+    source_id: str
+    observation_id: str
+    metric: str
+    value: float
+    unit: str
+    observed_at: datetime
+    confidence: float = Field(ge=0, le=1)
+    evidence_uri: str | None = None
+    dimensions: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class CityIngestionBatch(APIModel):
+    id: str
+    environment_id: str
+    source_id: str
+    idempotency_key: str
+    schema_version: str
+    records_received: int
+    observation_ids: list[str] = Field(default_factory=list)
+    metric_snapshot_ids: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class NeighborhoodContext(APIModel):
+    neighborhood: CityNeighborhood
+    metrics: list[CityMetricSnapshot] = Field(default_factory=list)
+    source_count: int = 0
+    average_confidence: float = Field(default=0, ge=0, le=1)
+    freshness_score: float = Field(default=0, ge=0, le=1)
+    generated_at: datetime = Field(default_factory=utc_now)
+
+
+class FinancialAssumptions(APIModel):
+    currency: str = "USD"
+    initial_investment: float = Field(gt=0)
+    holding_period_years: int = Field(default=5, ge=1, le=30)
+    annual_gross_revenue: float = Field(ge=0)
+    occupancy_rate: float = Field(default=0.9, ge=0, le=1)
+    annual_operating_cost: float = Field(ge=0)
+    annual_revenue_growth: float = Field(default=0.03, ge=-0.5, le=1)
+    annual_cost_growth: float = Field(default=0.03, ge=-0.5, le=1)
+    discount_rate: float = Field(default=0.12, gt=0, le=1)
+    exit_value: float = Field(default=0, ge=0)
+
+
+class ScenarioShock(APIModel):
+    name: str
+    revenue_multiplier: float = Field(default=1, ge=0, le=3)
+    cost_multiplier: float = Field(default=1, ge=0, le=3)
+    exit_value_multiplier: float = Field(default=1, ge=0, le=3)
+    annual_growth_delta: float = Field(default=0, ge=-0.5, le=0.5)
+
+
+class SimulationCase(APIModel):
+    name: str
+    cash_flows: list[float]
+    net_present_value: float
+    internal_rate_of_return: float | None = None
+    total_return: float
+
+
+class InvestmentScenarioCreate(APIModel):
+    name: str
+    neighborhood_id: str
+    assumptions: FinancialAssumptions
+    use_city_market_adjustment: bool = True
+    shocks: list[ScenarioShock] = Field(default_factory=list)
+    requested_by: str | None = None
+
+
+class InvestmentScenario(InvestmentScenarioCreate):
+    id: str
+    organization_id: str
+    environment_id: str
+    model_version: str
+    city_context_snapshot: dict[str, Any] = Field(default_factory=dict)
+    cases: list[SimulationCase] = Field(default_factory=list)
+    recommendation: str
+    recommendation_reasons: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0, ge=0, le=1)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
 class AgentState(APIModel):
     agent: Agent
     environment: Environment

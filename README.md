@@ -159,6 +159,48 @@ POST /v1/actions/{action_id}/verify
 GET /v1/actions/{action_id}/verification
 ```
 
+## Jerusalem City Intelligence
+
+The city intelligence layer gives agents an evidence-backed, versioned context for Jerusalem
+neighborhoods and a deterministic investment scenario engine. It is designed as a separate
+domain layer over the runtime's existing source, observation, world-state, policy, and audit
+primitives.
+
+```text
+source connector -> idempotent ingestion batch -> raw observation + metric snapshot
+-> neighborhood context -> locked scenario snapshot -> financial cases -> governed agent action
+```
+
+The API accepts replay-safe ingestion batches of up to 1,000 metrics. A connector must use a
+stable `source_id` and `idempotency_key`; replays return the existing batch instead of creating
+duplicate facts. Each metric preserves its source, observation time, evidence URI, confidence,
+unit, and dimensions.
+
+Initial endpoints:
+
+```text
+POST /v1/city/neighborhoods
+GET  /v1/city/environments/{environment_id}/neighborhoods
+GET  /v1/city/neighborhoods/{neighborhood_id}/context
+POST /v1/city/ingestion
+POST /v1/city/scenarios
+GET  /v1/city/environments/{environment_id}/scenarios
+GET  /v1/city/scenarios/{scenario_id}
+```
+
+`POST /v1/city/scenarios` stores the model version and complete city-context snapshot with each
+result. The first model calculates annual cash flow, NPV, IRR, total return, and base/upside/
+downside cases. It can use the latest `market.annual_growth_rate` metric only when it is supplied
+as a ratio. It is decision support, not an autonomous investment execution system.
+
+Agents can call the registered `city.context.query` and `finance.scenario.simulate` capabilities.
+The scenario capability is medium risk, so the existing policy/approval flow remains in control.
+
+For high-volume production ingestion, keep this API contract but place connectors behind a queue
+and stream processor, write raw evidence to object storage, and send normalized metric batches to
+this runtime. This separates millions of source events from the transactional decision and audit
+path without changing agent-facing semantics.
+
 ## Test
 
 ```powershell
