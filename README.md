@@ -1,0 +1,121 @@
+# Maggical Runtime
+
+Maggical is a governed execution layer between AI agents and the physical world.
+
+This repo starts with a Python/FastAPI modular monolith shaped around the V1 runtime loop:
+
+```text
+Observe -> Interpret -> Update world state -> Plan -> Authorize -> Act -> Verify -> Remember
+```
+
+The first slice provides runtime-native API primitives instead of a vertical-specific dashboard model:
+
+- Organizations, environments, entities, observations, world state
+- Agents, goals, plans, capabilities, policies
+- Actions, operations, approvals, verification, memory and audit events
+- Seeded Jerusalem infrastructure reference workflow data
+
+## Run locally
+
+By default the runtime persists to SQLite at `.maggical/runtime.db`, which is useful for local development.
+
+```powershell
+python -m uvicorn maggical.app:app --reload --port 8000
+```
+
+API docs:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+## Database
+
+For PostgreSQL, set `MAGGICAL_DATABASE_URL` before running migrations or starting the API:
+
+```powershell
+$env:MAGGICAL_DATABASE_URL = "postgresql+psycopg://maggical:maggical@localhost:5432/maggical"
+python -m alembic upgrade head
+python -m uvicorn maggical.app:app --reload --port 8000
+```
+
+Local development auto-creates tables when `MAGGICAL_AUTO_CREATE_TABLES=true`. For managed PostgreSQL environments, run Alembic migrations and set `MAGGICAL_AUTO_CREATE_TABLES=false`.
+
+If a local SQLite database was created before migrations were introduced, stamp and upgrade it once:
+
+```powershell
+python -m alembic stamp 0001_runtime_records
+python -m alembic upgrade head
+```
+
+## Runtime Operations
+
+Action dispatch creates a durable `Operation` record. API requests enqueue work; a runner advances queued or retrying operations:
+
+```text
+queued -> running -> verification_pending -> succeeded | failed | uncertain
+```
+
+Recoverable provider errors can move an operation to `retrying`. Timeouts and ambiguous provider states become `uncertain` instead of being collapsed into ordinary failure.
+
+By default the API starts a lightweight background operation worker. Disable it or tune the interval with:
+
+```powershell
+$env:MAGGICAL_OPERATION_WORKER_ENABLED = "false"
+$env:MAGGICAL_OPERATION_WORKER_INTERVAL_SECONDS = "1.0"
+```
+
+Useful endpoints:
+
+```text
+GET /v1/operations
+GET /v1/operations/{operation_id}
+GET /v1/operations/worker/status
+POST /v1/operations/run-next
+POST /v1/operations/{operation_id}/run
+```
+
+## Capability Adapters
+
+Operations execute through a capability adapter registry instead of hardcoded provider logic. The default local registry includes:
+
+```text
+traffic.query -> maggical.dev_adapter.traffic
+route.update -> maggical.dev_adapter.routes
+```
+
+Useful endpoint:
+
+```text
+GET /v1/capabilities/adapters
+```
+
+If a capability has no registered adapter, its operation fails with `adapter_not_found` and the action is marked `failed`.
+
+## Verification Strategies
+
+Verification is strategy-driven by each capability's `verification_method`.
+
+Default strategies:
+
+```text
+provider_confirmation
+subsequent_observation
+human_confirmation
+```
+
+Provider confirmation can verify from an execution receipt. Subsequent-observation verification can remain pending until matching world evidence arrives, then `POST /v1/actions/{action_id}/verify` can complete the action and operation.
+
+Useful endpoints:
+
+```text
+GET /v1/verification/strategies
+POST /v1/actions/{action_id}/verify
+GET /v1/actions/{action_id}/verification
+```
+
+## Test
+
+```powershell
+python -m pytest
+```

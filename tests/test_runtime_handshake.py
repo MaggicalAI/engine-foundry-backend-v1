@@ -1,0 +1,359 @@
+from fastapi.testclient import TestClient
+
+from maggical.app import create_app
+from maggical.platform.dependencies import get_store
+from maggical.platform.worker import OperationWorker
+
+
+def test_runtime_handshake_requires_approval_then_verifies_and_remembers() -> None:
+    client = TestClient(create_app())
+
+    observation = client.post(
+        "/v1/observations",
+        json={
+            "source_id": "src_municipality",
+            "entity_id": "ent_road_001",
+            "type": "road.status.changed",
+            "payload": {"status": "blocked", "reason": "water-main repair"},
+            "confidence": 0.94,
+            "evidence_uri": "https://example.invalid/evidence/road-status",
+        },
+    )
+    assert observation.status_code == 200
+
+    state = client.get("/v1/agents/agt_infra_jlm/state")
+    assert state.status_code == 200
+    assert any(item["predicate"] == "road.status.changed" for item in state.json()["world"])
+
+    plan = client.post(
+        "/v1/goals/goal_delivery_continuity/plans",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "triggering_world_state": [observation.json()["id"]],
+            "assumptions": ["Municipal feed is fresh and reliable."],
+            "steps": [
+                {
+                    "order": 1,
+                    "description": "Send route update to avoid the blocked corridor.",
+                    "capability": "route.update",
+                    "expected_outcome": {"type": "delivery_delay_reduced"},
+                }
+            ],
+            "expected_outcomes": [{"type": "delivery_delay_reduced"}],
+            "risk_assessment": {"risk_class": "medium"},
+            "required_capabilities": ["route.update"],
+        },
+    )
+    assert plan.status_code == 200
+    plan_id = plan.json()["id"]
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "plan_id": plan_id,
+            "capability": "route.update",
+            "input": {"route_id": "route_82", "detour": "King George corridor"},
+            "expected_outcome": {"type": "delivery_delay_reduced", "target": "under_15_minutes"},
+            "idempotency_key": "goal_delivery_continuity-route_82-detour",
+            "estimated_cost": 100,
+        },
+    )
+    assert action.status_code == 200
+    action_payload = action.json()
+    assert action_payload["status"] == "approval_pending"
+    approval_id = action_payload["approval_id"]
+
+    approval = client.post(
+        f"/v1/approvals/{approval_id}/approve",
+        json={"decided_by": "usr_ops", "reason": "Operational continuity approved."},
+    )
+    assert approval.status_code == 200
+    assert approval.json()["status"] == "approved"
+
+    dispatched_action = client.get(f"/v1/actions/{action_payload['id']}")
+    assert dispatched_action.status_code == 200
+    assert dispatched_action.json()["status"] == "dispatched"
+    operation_id = dispatched_action.json()["operation_id"]
+    assert operation_id
+
+    queued_operation = client.get(f"/v1/operations/{operation_id}")
+    assert queued_operation.status_code == 200
+    assert queued_operation.json()["status"] == "queued"
+
+    run = client.post(f"/v1/operations/{operation_id}/run")
+    assert run.status_code == 200
+    assert run.json()["status"] == "succeeded"
+
+    verified_action = client.get(f"/v1/actions/{action_payload['id']}")
+    assert verified_action.status_code == 200
+    assert verified_action.json()["status"] == "succeeded"
+    assert verified_action.json()["verification_id"]
+
+    operation = client.get(f"/v1/operations/{operation_id}")
+    assert operation.status_code == 200
+    assert operation.json()["status"] == "succeeded"
+    assert operation.json()["action_id"] == action_payload["id"]
+
+    memory = client.get("/v1/agents/agt_infra_jlm/memory")
+    assert memory.status_code == 200
+    assert any(item["related_action_id"] == action_payload["id"] for item in memory.json())
+
+    audit = client.get("/v1/audit?environment_id=env_master_jlm")
+    assert audit.status_code == 200
+    audit_types = {item["event_type"] for item in audit.json()}
+    assert {
+        "observation.received",
+        "policy.evaluated",
+        "approval.requested",
+        "approval.approved",
+        "action.dispatched",
+        "action.execution_receipt",
+        "action.verified",
+        "operation.queued",
+        "operation.running",
+        "operation.verification_pending",
+        "operation.succeeded",
+        "memory.created",
+    }.issubset(audit_types)
+
+
+def test_action_proposal_is_idempotent() -> None:
+    client = TestClient(create_app())
+    payload = {
+        "agent_id": "agt_infra_jlm",
+        "goal_id": "goal_delivery_continuity",
+        "capability": "traffic.query",
+        "input": {"area": "city-center"},
+        "expected_outcome": {"type": "traffic_context_returned"},
+        "idempotency_key": "traffic-context-city-center",
+    }
+
+    first = client.post("/v1/actions/propose", json=payload)
+    second = client.post("/v1/actions/propose", json=payload)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["id"] == second.json()["id"]
+
+
+def test_runtime_state_survives_store_recreation() -> None:
+    client = TestClient(create_app())
+    payload = {
+        "agent_id": "agt_infra_jlm",
+        "goal_id": "goal_delivery_continuity",
+        "capability": "traffic.query",
+        "input": {"area": "western-entrance"},
+        "expected_outcome": {"type": "traffic_context_returned"},
+        "idempotency_key": "traffic-context-western-entrance",
+    }
+
+    action = client.post("/v1/actions/propose", json=payload)
+    assert action.status_code == 200
+    action_id = action.json()["id"]
+    operation_id = action.json()["operation_id"]
+
+    run = client.post(f"/v1/operations/{operation_id}/run")
+    assert run.status_code == 200
+    assert run.json()["status"] == "succeeded"
+
+    get_store.cache_clear()
+    restarted_client = TestClient(create_app())
+    persisted = restarted_client.get(f"/v1/actions/{action_id}")
+
+    assert persisted.status_code == 200
+    assert persisted.json()["id"] == action_id
+    assert persisted.json()["status"] == "succeeded"
+    assert persisted.json()["operation_id"]
+
+    operation = restarted_client.get(f"/v1/operations/{persisted.json()['operation_id']}")
+    assert operation.status_code == 200
+    assert operation.json()["status"] == "succeeded"
+
+
+def test_operation_runner_retries_recoverable_provider_errors() -> None:
+    client = TestClient(create_app())
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "capability": "traffic.query",
+            "input": {"area": "north-ring", "_simulate_retry_once": True},
+            "expected_outcome": {"type": "traffic_context_returned"},
+            "idempotency_key": "traffic-context-north-ring-retry",
+        },
+    )
+    assert action.status_code == 200
+    operation_id = action.json()["operation_id"]
+
+    first_run = client.post(f"/v1/operations/{operation_id}/run")
+    assert first_run.status_code == 200
+    assert first_run.json()["status"] == "retrying"
+    assert first_run.json()["attempt"] == 2
+
+    second_run = client.post(f"/v1/operations/{operation_id}/run")
+    assert second_run.status_code == 200
+    assert second_run.json()["status"] == "succeeded"
+
+    completed_action = client.get(f"/v1/actions/{action.json()['id']}")
+    assert completed_action.status_code == 200
+    assert completed_action.json()["status"] == "succeeded"
+
+
+def test_operation_runner_marks_timeouts_uncertain() -> None:
+    client = TestClient(create_app())
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "capability": "traffic.query",
+            "input": {"area": "old-city", "_simulate_timeout": True},
+            "expected_outcome": {"type": "traffic_context_returned"},
+            "idempotency_key": "traffic-context-old-city-timeout",
+        },
+    )
+    assert action.status_code == 200
+
+    run = client.post(f"/v1/operations/{action.json()['operation_id']}/run")
+    assert run.status_code == 200
+    assert run.json()["status"] == "uncertain"
+    assert run.json()["error"]["type"] == "timeout"
+
+    uncertain_action = client.get(f"/v1/actions/{action.json()['id']}")
+    assert uncertain_action.status_code == 200
+    assert uncertain_action.json()["status"] == "uncertain"
+
+
+def test_subsequent_observation_verification_waits_for_evidence() -> None:
+    client = TestClient(create_app())
+    strategies = client.get("/v1/verification/strategies")
+    assert strategies.status_code == 200
+    assert "subsequent_observation" in strategies.json()["registered_strategies"]
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "capability": "traffic.query",
+            "input": {"area": "evidence-gated"},
+            "expected_outcome": {
+                "type": "traffic_context_returned.evidence",
+                "requires_followup_observation": True,
+            },
+            "idempotency_key": "traffic-context-evidence-gated",
+        },
+    )
+    assert action.status_code == 200
+    operation_id = action.json()["operation_id"]
+
+    run = client.post(f"/v1/operations/{operation_id}/run")
+    assert run.status_code == 200
+    assert run.json()["status"] == "verification_pending"
+
+    pending_action = client.get(f"/v1/actions/{action.json()['id']}")
+    assert pending_action.status_code == 200
+    assert pending_action.json()["status"] == "verification_pending"
+    pending_verification = client.get(f"/v1/actions/{action.json()['id']}/verification")
+    assert pending_verification.status_code == 200
+    assert pending_verification.json()["status"] == "pending"
+
+    observation = client.post(
+        "/v1/observations",
+        json={
+            "source_id": "src_municipality",
+            "entity_id": "ent_road_001",
+            "type": "traffic_context_returned.evidence",
+            "payload": {"area": "evidence-gated", "provider": "municipal_feed"},
+            "confidence": 0.91,
+        },
+    )
+    assert observation.status_code == 200
+
+    verified = client.post(f"/v1/actions/{action.json()['id']}/verify")
+    assert verified.status_code == 200
+    assert verified.json()["status"] == "succeeded"
+
+    operation = client.get(f"/v1/operations/{operation_id}")
+    assert operation.status_code == 200
+    assert operation.json()["status"] == "succeeded"
+
+
+def test_operation_runner_fails_when_capability_adapter_is_missing() -> None:
+    client = TestClient(create_app())
+    capability = client.post(
+        "/v1/capabilities",
+        json={
+            "key": "sensor.read",
+            "name": "Read field sensor",
+            "description": "Reads a physical sensor through an external provider.",
+            "risk_class": "low",
+            "geographic_availability": ["env_master_jlm"],
+        },
+    )
+    assert capability.status_code == 200
+
+    agent = client.get("/v1/agents/agt_infra_jlm")
+    assert agent.status_code == 200
+    capability_ids = agent.json()["capability_ids"] + [capability.json()["id"]]
+    patch = client.patch("/v1/agents/agt_infra_jlm", json={"capability_ids": capability_ids})
+    assert patch.status_code == 200
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "capability": "sensor.read",
+            "input": {"sensor_id": "sen_001"},
+            "expected_outcome": {"type": "sensor_reading_returned"},
+            "idempotency_key": "sensor-read-missing-adapter",
+        },
+    )
+    assert action.status_code == 200
+
+    run = client.post(f"/v1/operations/{action.json()['operation_id']}/run")
+    assert run.status_code == 200
+    assert run.json()["status"] == "failed"
+    assert run.json()["error"]["type"] == "adapter_not_found"
+
+    failed_action = client.get(f"/v1/actions/{action.json()['id']}")
+    assert failed_action.status_code == 200
+    assert failed_action.json()["status"] == "failed"
+
+
+def test_operation_worker_tick_processes_queued_operations() -> None:
+    client = TestClient(create_app())
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "agent_id": "agt_infra_jlm",
+            "goal_id": "goal_delivery_continuity",
+            "capability": "traffic.query",
+            "input": {"area": "worker-tick"},
+            "expected_outcome": {"type": "traffic_context_returned"},
+            "idempotency_key": "traffic-context-worker-tick",
+        },
+    )
+    assert action.status_code == 200
+    assert action.json()["status"] == "dispatched"
+    operation_id = action.json()["operation_id"]
+
+    worker = OperationWorker(get_store(), interval_seconds=0.01)
+    operation = None
+    for _ in range(10):
+        operation = worker.tick()
+        if operation is not None and operation.id == operation_id:
+            break
+
+    assert operation is not None
+    assert operation.id == operation_id
+    assert operation.status == "succeeded"
+    assert worker.stats.processed >= 1
+
+    completed_action = client.get(f"/v1/actions/{action.json()['id']}")
+    assert completed_action.status_code == 200
+    assert completed_action.json()["status"] == "succeeded"
